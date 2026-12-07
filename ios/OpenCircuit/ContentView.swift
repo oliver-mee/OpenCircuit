@@ -13,6 +13,12 @@ struct ContentView: View {
     /// never constructed by this view.
     @State private var deviceChoice = ActiveDeviceChoiceStore.shared
     @State private var showHelioSetup = false
+    /// The birthday and sex sheet (decision 105j), from the Today card or a Body age tile missing them.
+    @State private var showProfilePrompt = false
+    /// Read only so Today redraws (the card) and Body age reloads when the profile changes.
+    @AppStorage(ProfileAge.birthDateKey) private var profileBirthDateRaw = ""
+    @AppStorage(ProfileDefaultsStatus.sexKey) private var profileSexRaw = ""
+    @AppStorage(ProfilePrompt.dismissedKey) private var profilePromptDismissed = false
     @State private var healthAuthorized = false
     /// Set when an explicit Authorize-Health attempt throws — the signature of a build WITHOUT the
     /// HealthKit entitlement (e.g. a free-Apple-ID sideload, which strips it). Drives the "needs the
@@ -602,6 +608,12 @@ struct ContentView: View {
         .background { TodayVitalsRunner(onChange: { todayVitals = $0 }) }
         // What PAI is, from the strap's PAI tile (decision 49): a sheet, as there is nothing to chart.
         .sheet(isPresented: $showPAIInfo) { StrapPAIInfoSheet() }
+        .sheet(isPresented: $showProfilePrompt) {
+            ProfilePromptSheet(onDone: { showProfilePrompt = false })
+                .presentationDetents([.large])
+        }
+        .onChange(of: profileBirthDateRaw) { _, _ in reloadBodyAge() }
+        .onChange(of: profileSexRaw) { _, _ in reloadBodyAge() }
         .sheet(isPresented: $showEditToday) {
             EditTodaySheet(layout: todayLayout, gates: todayGates, tiles: todayTileAvailability,
                            onFinish: saveTodayLayout)
@@ -737,6 +749,10 @@ struct ContentView: View {
                 // First-run Health authorization banner (#143) — right under the connection card.
                 if !healthAuthorized, HealthKitWriter.isAvailable {
                     healthAuthBanner
+                }
+                // Birthday and sex (decision 105j): until both are set, or "Not now".
+                if showsProfilePromptCard {
+                    profilePromptCard
                 }
                 liveMeasureCard
                 ForEach(visibleSections) { section in
@@ -1264,7 +1280,7 @@ struct ContentView: View {
                                                strapPAI: strapPAI,
                                                onPAI: { showPAIInfo = true },
                                                bodyAge: bodyAge,
-                                               onBodyAge: { path.append(.bodyAge) })
+                                               onBodyAge: openBodyAge)
         case .weeklyRead:   WeeklyReadCard(reloadToken: Int(trends.newestSampleAt?.timeIntervalSince1970 ?? 0))
         case .vitalsStatus: vitalsStatusCard
         case .calories:     caloriesCard
@@ -1683,9 +1699,10 @@ struct ContentView: View {
             handleForegroundActivation()
             return
         }
-        // Respect the Sync button's guards: never fight a live read / in-flight sync, and a
-        // not-streaming ring would sync nothing (#54).
-        guard !session.syncing, !session.monitoring, !session.notStreaming else { return }
+        // Respect the Sync button's guards: never fight a live read / in-flight sync. A silent ring
+        // is NOT a guard (decision 111c): a manual drain is the best probe, it either brings data
+        // (which clears the flag) or logs `noAck`.
+        guard !session.syncing, !session.monitoring else { return }
         session.syncHistory(manual: true)   // user-initiated: bypass the overnight-quiet gate
         // `syncHistory()` latches `syncing` from inside its own Task, so wait briefly for it to
         // start, then hold until it finalizes. The drain now covers TWO channels (sleep 0x00 +
@@ -2023,19 +2040,21 @@ struct ContentView: View {
             // (#106, confirmed out-of-box on Gen 3 FR05.005) — so point at the real causes
             // (off-wrist / another app holding the ring) instead of spinning forever.
             if connected, session?.notStreaming == true { notStreamingHint }
+            // Silent, but only because the ring is tracking its own activity (#442, decision 111b):
+            // a neutral line, not the warning.
+            if connected, session?.notStreaming != true, session?.ringActivityQuiet == true { ringActivityQuietHint }
             // Connected + streaming, but the ring is on the charger (#61, confirmed byte) or reads
             // off-wrist (#56, estimated) — surface it instead of silently backing the auto-measure
             // off. notStreaming takes precedence (a silent ring's wear state is meaningless),
             // and we hide it during an active measurement so it can't contradict the "measuring" cue.
-            if connected, session?.notStreaming != true, session?.monitoring != true,
+            if connected, session?.notStreaming != true, session?.ringActivityQuiet != true,
+               session?.monitoring != true,
                session?.charging == true || session?.appearsNotWorn == true {
                 notWornHint
             }
             // User-initiated measure timed out without locking a reading. Persists until the
             // user taps Measure again (which clears it naturally). (#55)
             if session?.userMeasureFailed == true { measureFailedHint }
-            // The ring has stopped recording (#245 moved this here from the Vitals card, logic
-            // unchanged). It belongs with the connection: it is about the ring, not about a reading.
             recorderStallNotice
             if !connected {
                 switch scanner.state {
@@ -2252,6 +2271,17 @@ struct ContentView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
     }
 
+    /// Shown when the ring is silent because it is tracking an activity of its own (#442, decision
+    /// 111b): neutral info, no warning colour. Manual Sync stays available.
+    private var ringActivityQuietHint: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle").foregroundStyle(.secondary)
+            Text("The ring is tracking an activity, so it sends less until that ends. Your data catches up afterwards.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// Shown when the ring is on the charger or reads off-wrist (auto-measure paused; manual
     /// Measure/Sync are never blocked). When the decoded charging byte confirms the charger
     /// (#61, `RingSession.charging`) the copy is definite; otherwise it's the off-wrist proxy
@@ -2344,12 +2374,7 @@ struct ContentView: View {
 
     // MARK: Recorder stall (shown in the ring's connection card)
 
-    /// Says so when the RING has stopped recording — the failure a tester had to infer by reading
-    /// timestamps, because skin temperature is LIVE-only and kept updating while every
-    /// history-borne metric sat frozen hours back (HR 4 h, HRV 12 h, RR 12 h, each at a different
-    /// moment because each rides a different subset of epochs). `RecorderStall` deliberately
-    /// distinguishes "we haven't drained" from "the ring recorded nothing", and only the latter is
-    /// rendered — a stale head we cannot explain stays silent rather than blaming the ring.
+    /// A stale archive and repeated completed drains justify reporting the last history we received.
     @ViewBuilder
     private var recorderStallNotice: some View {
         if case .stalled(let since) = recorderStallVerdict {
@@ -2357,9 +2382,9 @@ struct ContentView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Your ring has recorded nothing since \(since, format: .dateTime.hour().minute())")
+                    Text("Latest ring history is from \(since, format: .dateTime.hour().minute())")
                         .font(.caption.weight(.semibold))
-                    Text("The link is fine — these readings are the last ones the ring saved. Taking it off and putting it back on usually restarts recording.")
+                    Text("Syncing returned no newer history.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -2368,7 +2393,7 @@ struct ContentView: View {
     }
 
     /// Evidence for `recorderStallNotice`, read from the per-ring archive store the drain path
-    /// writes (`noteCompletedEpochDrain`). Both inputs are persisted, so the verdict survives the
+    /// writes (`noteEpochDrain`). Both inputs are persisted, so the verdict survives the
     /// reconnects a stalled ring tends to produce.
     private var recorderStallVerdict: RecorderStall.Verdict {
         guard let session else { return .recording }
@@ -2566,8 +2591,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(session?.ready != true || session?.syncing == true
-                      || session?.monitoring == true        // stop live before syncing
-                      || session?.notStreaming == true)     // a not-streaming ring would sync nothing (#54)
+                      || session?.monitoring == true)       // stop live before syncing; a silent ring may still be synced (decision 111c)
             }
 
             // On-demand push of everything already captured into Apple Health. "Sync from ring"
@@ -2841,6 +2865,38 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// Re-evaluated on every render: the `@AppStorage` mirrors above make a save or a dismissal redraw.
+    private var showsProfilePromptCard: Bool {
+        _ = (profileBirthDateRaw, profileSexRaw, profilePromptDismissed)
+        return ProfilePrompt.showsTodayCard()
+    }
+
+    private var profilePromptCard: some View {
+        card {
+            ProfilePromptCard(legacyAge: ProfileAge.resolved(),
+                              missingBirthday: !ProfilePrompt.hasBirthday(),
+                              missingSex: !ProfilePrompt.hasSex(),
+                              onAdd: { showProfilePrompt = true },
+                              onDismiss: { ProfilePrompt.dismiss() })
+        }
+    }
+
+    /// The Body age tile: with age or sex missing, straight to the sheet that sets them (decision
+    /// 105j); otherwise the detail page.
+    private func openBodyAge() {
+        if let bodyAge, !bodyAge.profileSet {
+            showProfilePrompt = true
+        } else {
+            path.append(.bodyAge)
+        }
+    }
+
+    /// Body age reads the profile, so a new birthday or sex reloads it (only it: the tiles don't).
+    private func reloadBodyAge() {
+        let container = modelContext.container
+        Task { bodyAge = await BodyAgeLoader.load(container: container) }
     }
 
     /// First-run Health authorization banner (#143). Directly under the connection card so a new
