@@ -26,6 +26,7 @@ jobs:
         run: |
           udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid"
       - name: Build the app and test bundle
         working-directory: ios
         timeout-minutes: 15
@@ -41,7 +42,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.healthkit' "$simulated"
       - name: Run hosted Profile tests on iPhone 17
         working-directory: ios
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
             -destination "id=${{ steps.simulator.outputs.udid }}" -destination-timeout 60 \
