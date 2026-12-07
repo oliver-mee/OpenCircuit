@@ -26,7 +26,6 @@ jobs:
         run: |
           udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$udid"
       - name: Build the app and test bundle
         working-directory: ios
         timeout-minutes: 15
