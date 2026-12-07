@@ -20,14 +20,25 @@ jobs:
         run: |
           if ! command -v xcodegen; then brew install xcodegen; fi
           xcodegen generate
+      - name: Select iPhone 17
+        id: simulator
+        timeout-minutes: 2
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Build the app and test bundle
+        working-directory: ios
+        timeout-minutes: 15
+        run: |
+          xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
+            -destination "id=${{ steps.simulator.outputs.udid }}" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Run hosted Profile tests on iPhone 17
         working-directory: ios
+        timeout-minutes: 8
         run: |
-          set -o pipefail
-          udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
           xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
-            -destination "id=$udid" -parallel-testing-enabled NO \
+            -destination "id=${{ steps.simulator.outputs.udid }}" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" -parallel-testing-enabled NO \
             -only-testing:OpenCircuitTests/ProfileScreenHostedTests \
-            CODE_SIGNING_ALLOWED=NO test
+            CODE_SIGNING_ALLOWED=NO test-without-building
