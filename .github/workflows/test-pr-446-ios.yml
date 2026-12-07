@@ -37,7 +37,8 @@ jobs:
         run: |
           app="$RUNNER_TEMP/OpenCircuit/Build/Products/Debug-iphonesimulator/OpenCircuit.app"
           codesign --verify "$app"
-          codesign -d --entitlements :- "$app" | grep -q com.apple.developer.healthkit
+          simulated="$RUNNER_TEMP/OpenCircuit/Build/Intermediates.noindex/OpenCircuit.build/Debug-iphonesimulator/OpenCircuit.build/OpenCircuit.app-Simulated.xcent"
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.healthkit' "$simulated"
       - name: Run hosted Profile tests on iPhone 17
         working-directory: ios
         timeout-minutes: 8
