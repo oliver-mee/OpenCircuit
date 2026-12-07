@@ -32,7 +32,12 @@ jobs:
         run: |
           xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
             -destination "id=${{ steps.simulator.outputs.udid }}" -destination-timeout 60 \
-            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" CODE_SIGNING_ALLOWED=NO build-for-testing
+            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build-for-testing
+      - name: Verify the simulator app signature
+        run: |
+          app="$RUNNER_TEMP/OpenCircuit/Build/Products/Debug-iphonesimulator/OpenCircuit.app"
+          codesign --verify "$app"
+          codesign -d --entitlements :- "$app" | grep -q com.apple.developer.healthkit
       - name: Run hosted Profile tests on iPhone 17
         working-directory: ios
         timeout-minutes: 8
@@ -41,4 +46,4 @@ jobs:
             -destination "id=${{ steps.simulator.outputs.udid }}" -destination-timeout 60 \
             -derivedDataPath "$RUNNER_TEMP/OpenCircuit" -parallel-testing-enabled NO \
             -only-testing:OpenCircuitTests/ProfileScreenHostedTests \
-            CODE_SIGNING_ALLOWED=NO test-without-building
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test-without-building
