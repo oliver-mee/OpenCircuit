@@ -1,0 +1,33 @@
+name: PR 446 iOS weight-entry tests
+on:
+  push:
+    branches: [test/pr-446-ios-weight]
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Generate the project
+        working-directory: ios
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+        run: |
+          if ! command -v xcodegen; then brew install xcodegen; fi
+          xcodegen generate
+      - name: Run hosted Profile tests on iPhone 17
+        working-directory: ios
+        run: |
+          set -o pipefail
+          udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
+            -destination "id=$udid" -parallel-testing-enabled NO \
+            -only-testing:OpenCircuitTests/ProfileScreenHostedTests \
+            CODE_SIGNING_ALLOWED=NO test
