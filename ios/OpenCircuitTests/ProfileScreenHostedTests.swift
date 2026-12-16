@@ -1,14 +1,13 @@
 import SwiftUI
 import UIKit
 import XCTest
+import OpenCircuitKit
 @testable import OpenCircuit
 
-/// The real Profile screen, hosted, in imperial units. Seeding the ft/in fields from the default
-/// height lands in `commitHeight()`; an unchanged value must not write `userProfile.heightCm`, or
-/// the "default height" flag would clear without the user entering anything.
+/// The real Profile screen. Seeding body-measurement fields must not write manual values.
 @MainActor
 final class ProfileScreenHostedTests: XCTestCase {
-    private let keys = ["userProfile.heightCm", "userProfile.weightKg", "userProfile.weightSetAt",
+    private let keys = ["userProfile.heightCm", WeightResolver.Keys.manualKg, WeightResolver.Keys.manualSetAt,
                         "units.body"]
     private var saved: [String: Any] = [:]
 
@@ -32,8 +31,9 @@ final class ProfileScreenHostedTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
-    private func host() -> (UIWindow, UIHostingController<AnyView>) {
-        let vc = UIHostingController(rootView: AnyView(NavigationStack { UserProfileSettingsView() }))
+    private func host(locale: Locale = .current) -> (UIWindow, UIHostingController<AnyView>) {
+        let view = NavigationStack { UserProfileSettingsView() }.environment(\.locale, locale)
+        let vc = UIHostingController(rootView: AnyView(view))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 1200))
         window.rootViewController = vc
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene { window.windowScene = scene }
@@ -77,6 +77,36 @@ final class ProfileScreenHostedTests: XCTestCase {
                        (5 * 12 + 10) * 2.54, accuracy: 0.01)
         XCTAssertFalse(ProfileDefaultsStatus.current().height)
         withExtendedLifetime(window) {}
+    }
+
+    func testMetricWeightKeepsTypedDigitsAcrossStorageUpdates() throws {
+        let defaults = UserDefaults.standard
+        defaults.set("metric", forKey: "units.body")
+        let (window, vc) = host(locale: Locale(identifier: "de_DE"))
+        defer { withExtendedLifetime(window) {} }
+        let field = try XCTUnwrap(textFields(in: vc.view).first { $0.placeholder == "kg" })
+        XCTAssertEqual(field.text, "70,0")
+        XCTAssertNil(defaults.object(forKey: WeightResolver.Keys.manualKg))
+        XCTAssertNil(defaults.object(forKey: WeightResolver.Keys.manualSetAt))
+
+        XCTAssertTrue(field.becomeFirstResponder())
+        field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+        field.insertText("6")
+        pump(0.1)
+        field.insertText("2")
+        pump(0.1)
+        XCTAssertEqual(field.text, "62")
+        XCTAssertEqual(defaults.double(forKey: WeightResolver.Keys.manualKg), 62)
+
+        field.insertText(",")
+        pump(0.1)
+        XCTAssertEqual(field.text, "62,")
+        XCTAssertEqual(defaults.double(forKey: WeightResolver.Keys.manualKg), 62)
+        field.insertText("5")
+        pump(0.1)
+        XCTAssertEqual(field.text, "62,5")
+        XCTAssertEqual(defaults.double(forKey: WeightResolver.Keys.manualKg), 62.5)
+        XCTAssertGreaterThan(defaults.double(forKey: WeightResolver.Keys.manualSetAt), 0)
     }
 
     // MARK: Strain sheet wiring

@@ -22,6 +22,7 @@ private enum BodyUnit: String, CaseIterable {
 
 @MainActor
 struct UserProfileSettingsView: View {
+    @Environment(\.locale) private var locale
     @AppStorage(ProfileAge.birthDateKey) private var birthDateRaw = ""
     @AppStorage(ProfileAge.legacyAgeKey) private var legacyAge = ProfileAge.placeholder
     /// The age from the birthday (decision 105i). The two keys above are here only so the view redraws
@@ -47,6 +48,7 @@ struct UserProfileSettingsView: View {
     /// above for the same reason (a live `weightKg`-converting Binding reset the field on
     /// every keystroke, so only the first digit of e.g. "250" would ever stick).
     @State private var weightLbInput = 0
+    @State private var weightKgInput = ""
 
     /// Presents the onboarding/welcome flow again from About ▸ "How it works" (#103).
     @State private var showOnboarding = false
@@ -234,10 +236,10 @@ struct UserProfileSettingsView: View {
                 LabeledContent("Weight") {
                     HStack(spacing: 4) {
                         if bodyUnit == .metric {
-                            // Metric path (#151): bind straight to the canonical kg store, no conversion.
-                            TextField("kg", value: $weightKg, format: .number.precision(.fractionLength(1)))
+                            TextField("kg", text: metricWeightBinding)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
+                                .onAppear { weightKgInput = MetricWeightEntry.display(weightKg, locale: locale) }
                             Text("kg").foregroundStyle(.secondary)
                         } else {
                             TextField("lb", value: $weightLbInput, format: .number)
@@ -824,13 +826,26 @@ struct UserProfileSettingsView: View {
     // MARK: Imperial display over metric storage
     // Storage stays kg/cm (OpenCircuitKit's BMR math expects metric); these bindings present
     // and edit it in lb / ft+in, converting on the way through. The imperial path is used only
-    // when `bodyUnit == .imperial` (#151); the metric path binds the kg/cm stores directly.
+    // when `bodyUnit == .imperial` (#151).
 
     /// Resolved body-measurement entry unit (#151), defaulting to metric if the stored raw is unknown.
     private var bodyUnit: BodyUnit { BodyUnit(rawValue: bodyUnitRaw) ?? .metric }
 
     private static let lbPerKg = 2.2046226218
     private static let cmPerIn = 2.54
+
+    private var metricWeightBinding: Binding<String> {
+        Binding(
+            get: { weightKgInput },
+            set: { text in
+                // Retain the exact draft across AppStorage updates, including a trailing separator.
+                weightKgInput = text
+                if let kg = MetricWeightEntry.parse(text, locale: locale), kg != weightKg {
+                    weightKg = kg
+                }
+            }
+        )
+    }
 
     /// Says so when a newer Apple Health body mass is what the calorie math uses (#284); nil otherwise.
     private var healthWeightNote: String? {

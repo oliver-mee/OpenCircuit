@@ -23,7 +23,7 @@ struct EpochArchiveStore {
     /// `loadUnpersistedCounters`.
     private let unpersistedKey: String
     /// Newest epoch we have ever held for this ring, and how many completed drains have failed to
-    /// move it. See `noteCompletedEpochDrain`.
+    /// move it. See `noteEpochDrain`.
     private let archiveHeadKey: String
     private let unmovedDrainsKey: String
     /// Decision 103b's pending backlog (`BacklogPending`), next to `lastDrainKey`.
@@ -43,7 +43,8 @@ struct EpochArchiveStore {
         self.hrvPoolingKey = "sleep.hrvPoolingVerdict\(suffix)"
         self.unpersistedKey = "sleep.unpersistedEpochCounters\(suffix)"
         self.archiveHeadKey = "sleep.archiveHeadAt\(suffix)"
-        self.unmovedDrainsKey = "sleep.unmovedCompletedDrains\(suffix)"
+        // The older counter included ACKs that never reached the end of history.
+        self.unmovedDrainsKey = "sleep.unmovedCompletedDrainsWithEndSignal\(suffix)"
         self.backlogPendingKey = "sleep.backlogPending\(suffix)"
     }
 
@@ -165,23 +166,14 @@ struct EpochArchiveStore {
     /// `RecorderStall.verdict(completedDrainsSinceHeadMoved:)`.
     var unmovedCompletedDrains: Int { defaults.integer(forKey: unmovedDrainsKey) }
 
-    /// Record one drain that COULD have advanced the epoch head — i.e. the ring answered and the
-    /// channel ran to its end on a channel that carries `0x4c`. The caller owns that filtering;
-    /// this only compares heads.
-    ///
-    /// ⚠️ Pass the head INCLUDING anything this drain just captured. If the head advanced the
-    /// counter resets, because the ring demonstrably is recording. A nil or older head increments:
-    /// that is the "asked, answered, produced nothing new" event the stall verdict counts.
-    func noteCompletedEpochDrain(headAt newHead: Date?) {
-        guard let newHead else {
-            defaults.set(unmovedCompletedDrains + 1, forKey: unmovedDrainsKey)
-            return
-        }
-        if let known = archiveHeadAt, newHead <= known {
-            defaults.set(unmovedCompletedDrains + 1, forKey: unmovedDrainsKey)
-        } else {
+    /// Any newer epoch resets the counter, including epochs from an interrupted drain.
+    /// Only a completed drain can count as evidence that a stale head stayed where it was.
+    func noteEpochDrain(headAt newHead: Date?, completed: Bool) {
+        if let newHead, newHead > (archiveHeadAt ?? .distantPast) {
             defaults.set(newHead.timeIntervalSince1970, forKey: archiveHeadKey)
             defaults.set(0, forKey: unmovedDrainsKey)
+        } else if completed {
+            defaults.set(unmovedCompletedDrains + 1, forKey: unmovedDrainsKey)
         }
     }
 
