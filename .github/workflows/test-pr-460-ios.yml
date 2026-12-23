@@ -1,0 +1,63 @@
+name: PR 460 paired history simulator tests
+on:
+  push:
+    branches: [test/pr-460-paired-history-ios]
+permissions:
+  contents: read
+jobs:
+  paired-history:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CANDIDATE: daedeaef6a73f20a332b875a565c8fa7e4c3141e
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Generate the project
+        working-directory: ios
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          xcodebuild -version
+          if ! command -v xcodegen; then brew install xcodegen; fi
+          xcodegen generate
+      - name: Select iPhone 17
+        id: simulator
+        timeout-minutes: 2
+        run: |
+          udid="$(xcrun simctl list devices available --json | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] | map(select(.name == "iPhone 17")) | first | .udid')"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Build the app and test bundle
+        working-directory: ios
+        timeout-minutes: 15
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
+            -destination "id=$SIMULATOR_ID" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build-for-testing
+          codesign --verify "$RUNNER_TEMP/OpenCircuit/Build/Products/Debug-iphonesimulator/OpenCircuit.app"
+      - name: Run the paired history and caller tests
+        working-directory: ios
+        timeout-minutes: 12
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          result="$RUNNER_TEMP/PairedHistory.xcresult"
+          xcodebuild -project OpenCircuit.xcodeproj -scheme OpenCircuit \
+            -destination "id=$SIMULATOR_ID" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/OpenCircuit" -parallel-testing-enabled NO \
+            -only-testing:OpenCircuitTests/PairedHistoryAppTests \
+            -only-testing:OpenCircuitTests/RingClockOffsetAppTests \
+            -only-testing:OpenCircuitTests/RingActivityDrainAppTests \
+            -only-testing:OpenCircuitTests/ContainerRecoveryTests \
+            -resultBundlePath "$result" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test-without-building
+          xcrun xcresulttool get test-results summary --path "$result" --compact
